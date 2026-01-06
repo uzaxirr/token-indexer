@@ -7,13 +7,13 @@ A technical guide for engineering teams building blockchain data infrastructure.
 ## Executive Summary
 
 This document outlines how to build a custom index for Solana token transfer data that:
-- Streams new transactions in real-time
+- Streams new transactions in real-time via gRPC
 - Backfills 30 days of historical data
 - Handles failures gracefully with automatic recovery
 
 **Key tools used:**
 - **Helius Enhanced Transactions API** - For historical backfill with time-based filtering
-- **Helius Webhooks** - For real-time streaming of new transactions
+- **Helius LaserStream** - For real-time gRPC streaming with sub-second latency
 - **PostgreSQL** - For indexed, queryable storage
 
 ---
@@ -54,16 +54,16 @@ This is slow and expensive. **Indexing** solves this by:
 ├─────────────────────────────────────────────────────────────────────────┤
 │                                                                         │
 │  ┌──────────────────────┐              ┌──────────────────────┐        │
-│  │    BACKFILL JOB      │              │   STREAMING WORKER   │        │
+│  │    BACKFILL JOB      │              │   LASERSTREAM        │        │
 │  │    (runs once)       │              │   (runs continuously)│        │
 │  │                      │              │                      │        │
-│  │  • Time-based query  │              │  • Webhook endpoint  │        │
-│  │  • Pagination        │              │  • Idempotent writes │        │
-│  │  • Checkpointing     │              │  • Health monitoring │        │
+│  │  • Time-based query  │              │  • gRPC streaming    │        │
+│  │  • Pagination        │              │  • Sub-second latency│        │
+│  │  • Checkpointing     │              │  • Auto-reconnection │        │
 │  └──────────┬───────────┘              └──────────┬───────────┘        │
 │             │                                     │                     │
-│             │ Helius Enhanced                     │ Helius Webhooks     │
-│             │ Transactions API                    │ (push model)        │
+│             │ Helius Enhanced                     │ Helius LaserStream  │
+│             │ Transactions API                    │ (gRPC push)         │
 │             │                                     │                     │
 │             ▼                                     ▼                     │
 │  ┌──────────────────────────────────────────────────────────────┐      │
@@ -93,7 +93,7 @@ This is slow and expensive. **Indexing** solves this by:
 | Run mode | One-time (or periodic) | Continuous |
 | Data flow | Pull (you request) | Push (data arrives) |
 | Rate | As fast as rate limits allow | Real-time (~2-3 tx/sec for major tokens) |
-| Recovery | Resume from checkpoint | Replay missed events |
+| Recovery | Resume from checkpoint | Replay missed events (~20 min buffer) |
 
 Separating them allows:
 - Independent scaling and deployment
@@ -168,74 +168,57 @@ async function backfillMint(mint: string, startTime: number, endTime: number) {
 
 ### 3.2 Real-Time Streaming
 
-**Tool: Helius Webhooks**
+**Tool: Helius LaserStream (gRPC)**
 
-Webhooks push data to your server as transactions occur. No polling needed.
-
-```
-POST /webhook  (your endpoint)
-Content-Type: application/json
-
-{
-  "signature": "5Xz...",
-  "slot": 391651323,
-  "timestamp": 1704672000,
-  "type": "TRANSFER",
-  "tokenTransfers": [
-    {
-      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-      "fromUserAccount": "7oST...",
-      "toUserAccount": "FhVo...",
-      "tokenAmount": 1000000
-    }
-  ]
-}
-```
-
-**Why webhooks over WebSockets or gRPC?**
-
-| Method | Pros | Cons | Best For |
-|--------|------|------|----------|
-| **Webhooks** | Simple, reliable, automatic retries | Slight latency (~1-2s) | Event-driven apps, moderate volume |
-| **WebSockets** | Lower latency | Connection management | Real-time UIs |
-| **gRPC (LaserStream)** | Lowest latency, highest throughput | More complex setup | Trading systems, high-frequency apps |
-
-For a token transfer index, webhooks provide the right balance of simplicity and reliability.
-
-**Implementation pattern:**
+LaserStream provides real-time transaction streaming via gRPC with sub-second latency.
 
 ```typescript
-app.post('/webhook', async (req, res) => {
-  const events = Array.isArray(req.body) ? req.body : [req.body];
+import { subscribe, CommitmentLevel } from 'helius-laserstream';
 
-  for (const event of events) {
-    if (event.tokenTransfers) {
-      const transfers = event.tokenTransfers
-        .filter(t => targetMints.has(t.mint))
-        .map(t => ({
-          signature: event.signature,
-          slot: event.slot,
-          blockTime: new Date(event.timestamp * 1000),
-          sourceAddress: t.fromUserAccount,
-          destinationAddress: t.toUserAccount,
-          mint: t.mint,
-          amount: t.tokenAmount.toString(),
-        }));
+const config = {
+  apiKey: 'your-api-key',
+  endpoint: 'https://laserstream-mainnet-ewr.helius-rpc.com',
+};
 
-      await db.insertTransfersBatch(transfers);
-    }
+const subscriptionRequest = {
+  transactions: {
+    tokenTransfers: {
+      vote: false,           // Ignore vote transactions
+      failed: false,         // Only successful transactions
+      accountInclude: ['EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'],  // USDC
+    },
+  },
+  commitment: CommitmentLevel.CONFIRMED,
+};
+
+await subscribe(config, subscriptionRequest,
+  async (data) => {
+    // Process transaction data
+    const transfers = parseTokenTransfers(data.transaction);
+    await db.insertTransfersBatch(transfers);
+  },
+  async (error) => {
+    console.error('Stream error:', error);
+    // SDK handles reconnection automatically
   }
-
-  // Always return 200 to acknowledge receipt
-  res.status(200).send('OK');
-});
+);
 ```
 
-**Key design decisions:**
+**Why LaserStream over Webhooks?**
 
-1. **Always return 200** - Even on errors. Handle retries yourself via checkpoints
-2. **Idempotent inserts** - Webhooks may retry. `ON CONFLICT DO NOTHING` prevents duplicates
-3. **Filter by mint** - Only process tokens you care about
+| Feature | LaserStream | Webhooks |
+|---------|-------------|----------|
+| **Latency** | Sub-second | 1-2 seconds |
+| **Connection** | gRPC (persistent) | HTTP (push) |
+| **Public endpoint** | Not required | Required |
+| **Historical replay** | ~20 min buffer | Manual backfill |
+| **Reconnection** | Automatic | Manual retry |
+
+**Key advantages:**
+1. **No public endpoint needed** - LaserStream connects outbound from your server
+2. **Historical replay** - If you disconnect, reconnect and replay from last known slot
+3. **Lower latency** - gRPC is more efficient than HTTP webhooks
+4. **Built-in reconnection** - SDK handles connection drops automatically
 
 ### 3.3 Failure Recovery
 
@@ -262,7 +245,7 @@ CREATE TABLE indexer_checkpoints (
 | Failure | Recovery Strategy |
 |---------|-------------------|
 | Backfill crash | Read `last_pagination_token`, resume from that point |
-| Webhook server crash | Helius retries failed deliveries. Idempotent inserts handle duplicates |
+| Stream disconnect | LaserStream SDK auto-reconnects, replays from ~20 min buffer |
 | Database crash | Restore from backup, re-run backfill (idempotent) |
 | Network timeout | Exponential backoff with retry |
 
@@ -329,23 +312,7 @@ CREATE INDEX idx_high_value ON token_transfers(amount DESC)
 
 ### Monitoring
 
-```typescript
-// Health endpoint
-app.get('/health', async (req, res) => {
-  const stats = await db.getStats();
-  const checkpoint = await db.getBackfillCheckpoint();
-
-  res.json({
-    status: 'healthy',
-    backfillStatus: checkpoint.status,
-    totalTransfers: stats.totalTransfers,
-    latestSlot: stats.latestSlot,
-    lagSeconds: (Date.now() / 1000) - stats.latestBlockTime,
-  });
-});
-```
-
-**Key metrics to track:**
+Key metrics to track:
 - **Lag** - Time between latest indexed block and current time
 - **Insert rate** - Transfers per second being indexed
 - **Error rate** - Failed API calls or database writes
@@ -365,8 +332,7 @@ app.get('/health', async (req, res) => {
 | Component | Helius Cost | Notes |
 |-----------|-------------|-------|
 | Enhanced Transactions API | Free tier: 100K credits/day | ~1000 requests for 30 days of major token |
-| Webhooks | Included in plan | No per-event cost |
-| LaserStream (if needed) | Professional plan | For sub-second latency requirements |
+| LaserStream | Professional plan | For sub-second latency requirements |
 
 ---
 
@@ -402,7 +368,7 @@ npm start
 | Challenge | Solution | Tool |
 |-----------|----------|------|
 | Historical backfill | Time-filtered API with pagination | Helius Enhanced Transactions |
-| Real-time streaming | Push-based webhooks | Helius Webhooks |
+| Real-time streaming | gRPC streaming with auto-reconnect | Helius LaserStream |
 | Failure recovery | Checkpointing + idempotent writes | PostgreSQL |
 | Query performance | Proper indexing | PostgreSQL indexes |
 

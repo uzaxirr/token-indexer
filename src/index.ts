@@ -11,7 +11,7 @@
 import { DatabaseClient } from './db/client';
 import { HeliusClient } from './services/helius';
 import { BackfillJob } from './backfill';
-import { StreamWorker } from './stream';
+import { LaserStreamWorker } from './stream-laserstream';
 import { getConfig } from './utils/config';
 import { createLogger } from './utils/logger';
 
@@ -62,18 +62,20 @@ async function main() {
     logger.info('Backfill already completed, skipping');
   }
 
-  // Start streaming worker
-  logger.info('Starting streaming worker');
+  // Start LaserStream worker
+  logger.info('Starting LaserStream worker');
 
-  const streamWorker = new StreamWorker(
+  const streamWorker = new LaserStreamWorker(
     db,
-    config.webhookPort,
-    config.tokenMints
+    config.heliusApiKey,
+    config.tokenMints,
+    config.laserstreamEndpoint
   );
 
   // Handle graceful shutdown
   const shutdown = async () => {
     logger.info('Shutting down...');
+    await db.updateStreamCheckpoint({ status: 'stopped' });
     await db.close();
     process.exit(0);
   };
@@ -81,7 +83,7 @@ async function main() {
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 
-  // Start the webhook server
+  // Start streaming
   await streamWorker.start();
 }
 

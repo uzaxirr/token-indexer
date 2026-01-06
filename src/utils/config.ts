@@ -23,13 +23,13 @@ export function loadConfig(): IndexerConfig {
     heliusApiKey: process.env.HELIUS_API_KEY!,
     heliusRpcUrl: process.env.HELIUS_RPC_URL || `https://mainnet.helius-rpc.com/?api-key=${process.env.HELIUS_API_KEY}`,
     databaseUrl: process.env.DATABASE_URL!,
-    webhookPort: parseInt(process.env.WEBHOOK_PORT || '3000', 10),
     tokenMints: (process.env.TOKEN_MINTS || '').split(',').filter(Boolean),
     backfillDays: parseInt(process.env.BACKFILL_DAYS || '30', 10),
     backfillBatchSize: parseInt(process.env.BACKFILL_BATCH_SIZE || '100', 10),
+    laserstreamEndpoint: process.env.LASERSTREAM_ENDPOINT,
   };
 
-  // Default token mints if none specified (USDC, USDT, wSOL, BONK)
+  // Default token mints if none specified (USDC, USDT, wSOL)
   if (config.tokenMints.length === 0) {
     config.tokenMints = [
       'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', // USDC
@@ -42,7 +42,7 @@ export function loadConfig(): IndexerConfig {
   logger.info({
     tokenMints: config.tokenMints.length,
     backfillDays: config.backfillDays,
-    webhookPort: config.webhookPort,
+    laserstreamEndpoint: config.laserstreamEndpoint || 'default (US East)',
   }, 'Configuration loaded');
 
   return config;

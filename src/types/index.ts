@@ -86,45 +86,6 @@ export interface TokenBalance {
 }
 
 // ============================================================================
-// Webhook Types (Enhanced Webhooks from Helius)
-// ============================================================================
-
-export interface WebhookPayload {
-  type: string;
-  signature: string;
-  slot: number;
-  timestamp: number;
-  tokenTransfers?: WebhookTokenTransfer[];
-  nativeTransfers?: NativeTransfer[];
-  accountData?: AccountData[];
-  fee: number;
-  feePayer: string;
-  description?: string;
-}
-
-export interface WebhookTokenTransfer {
-  fromUserAccount: string;
-  toUserAccount: string;
-  fromTokenAccount: string;
-  toTokenAccount: string;
-  tokenAmount: number;
-  mint: string;
-  tokenStandard: string;
-}
-
-export interface NativeTransfer {
-  fromUserAccount: string;
-  toUserAccount: string;
-  amount: number;
-}
-
-export interface AccountData {
-  account: string;
-  nativeBalanceChange: number;
-  tokenBalanceChanges: any[];
-}
-
-// ============================================================================
 // Configuration Types
 // ============================================================================
 
@@ -132,10 +93,10 @@ export interface IndexerConfig {
   heliusApiKey: string;
   heliusRpcUrl: string;
   databaseUrl: string;
-  webhookPort: number;
   tokenMints: string[];
   backfillDays: number;
   backfillBatchSize: number;
+  laserstreamEndpoint?: string;
 }
 
 // ============================================================================
